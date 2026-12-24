@@ -5,17 +5,12 @@
 #
 # How activation works (2.0.0): the SDK activates by *attesting the device* — on
 # a real device it uses hardware key attestation and bootstraps its licence
-# automatically. There is no license key to paste.
+# automatically.
 #
 # This sample is PROD-ONLY: run it on a real device with a hardware-backed
 # keystore. An emulator / CI can't produce production attestation; the SDK's
 # sandbox-bootstrap path for those is covered in the repository's INTEGRATION.md,
 # but is intentionally not wired into this sample. Sign up at https://octetproof.com.
-
-# Still REQUIRED by OctetConfig, but as of 2.0.0 NOT the activation credential —
-# the SDK activates by attestation, not by this value. Leave as-is unless Octet
-# issued you a specific one.
-octet.licenseKey=octet_live_PLACEHOLDER_NOT_USED_FOR_ACTIVATION
 
 # Activation server URL. Default = production. Override when running against your
 # own activation backend. API 28+ blocks cleartext to non-loopback hosts by

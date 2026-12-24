@@ -56,7 +56,7 @@ module:
 maven { url = uri("https://raw.githubusercontent.com/octetproof/octet-sdk-android/mvn-repo") }
 
 // app/build.gradle.kts
-implementation("com.octetproof:sdk:3.1.2")
+implementation("com.octetproof:sdk:4.0.0")
 ```
 
 Requires `minSdk 30`, `compileSdk 34`, Kotlin 2.1 and AndroidX. The SDK ships for

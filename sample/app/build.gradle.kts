@@ -26,7 +26,6 @@ val localProps = Properties().apply {
     }
 }
 
-val octetLicenseKey: String = localProps.getProperty("octet.licenseKey", "")
 // Defaults to production. Override only when running the SDK against your own
 // activation backend. API 28+ blocks cleartext to non-loopback hosts by
 // default, so use https or add a network-security-config exception.
@@ -42,7 +41,7 @@ val octetPiCloudProject: String =
 // estimated positions, shown with a badge.
 val octetOpenCellIdKey: String = localProps.getProperty("octet.openCellIdKey", "")
 
-val octetSdkVersion: String = (project.findProperty("octetSdkVersion") as String?) ?: "3.1.0"
+val octetSdkVersion: String = (project.findProperty("octetSdkVersion") as String?) ?: "3.1.2"
 
 android {
     namespace = "com.octetproof.sample"
@@ -55,7 +54,6 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
-        buildConfigField("String", "OCTET_LICENSE_KEY", "\"$octetLicenseKey\"")
         buildConfigField("String", "OCTET_ACTIVATION_SERVER_URL",
             "\"$octetActivationServerUrl\"")
         // Play Integrity cloud project number (0L = disabled).

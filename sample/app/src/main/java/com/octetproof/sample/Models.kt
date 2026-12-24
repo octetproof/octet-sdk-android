@@ -16,7 +16,7 @@ data class StoredProof(
     val id: String,                 // local UUID (not the proof's internal id)
     val proofB64: String,           // base64 of proofBytes (shareable)
     val regionISO: String? = null,  // ISO alpha-2 for country proofs, else null
-    val regionLabel: String,        // display, e.g. "Germany"
+    val regionLabel: String,        // display, e.g. "In Germany" ("Germany" in older records)
     val level: String,              // proof level, e.g. "ON_EARTH" / "COUNTRY"
     val generatedAtMs: Long,        // the proof's own signed timestamp
     val createdAtMs: Long,          // when this device stored it
@@ -24,6 +24,10 @@ data class StoredProof(
     val predicateResult: String? = null, // "inside"/"outside"/"indeterminate"; null if imported
     val imported: Boolean = false,  // arrived via share rather than generated here
     val sizeBytes: Int,
+    /** Generate's region type ("circle", …) and its parameters with coordinates
+     *  rounded to 2 decimals; null for imported proofs and older records. */
+    val regionType: String? = null,
+    val regionParams: String? = null,
 ) {
     val proofBytes: ByteArray
         get() = runCatching { Base64.decode(proofB64, Base64.DEFAULT) }.getOrDefault(ByteArray(0))

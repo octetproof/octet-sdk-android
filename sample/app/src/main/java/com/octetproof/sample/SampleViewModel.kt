@@ -17,7 +17,6 @@ import com.octetproof.sdk.api.LicenseState
 import com.octetproof.sdk.api.LocationProof
 import com.octetproof.sdk.api.Octet
 import com.octetproof.sdk.api.OctetConfig
-import com.octetproof.sdk.api.OctetRegion
 import com.octetproof.sdk.api.OctetSdk
 import com.octetproof.sdk.api.OctetVerdict
 import com.octetproof.sdk.api.ProofLevel
@@ -64,6 +63,10 @@ data class GenerateResult(
     val fresh: Boolean,
     val stored: StoredProof?,
     val battery: BatteryCost? = null,
+    /** Why the answer is INDETERMINATE, in plain words; null otherwise. */
+    val reasonText: String? = null,
+    /** The raw `OctetVerdict.reason` code, shown by the internal flavor only. */
+    val reasonCode: String? = null,
 ) {
     val bucket: ConfidenceBucket? get() = ConfidenceBucket.of(score)
 }
@@ -103,8 +106,13 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var licenseNotice by mutableStateOf<String?>(null)
         private set
-    var selectedCountry by mutableStateOf(defaultCountry)
+    /** The region Generate proves: type + parameters, kept across restarts. */
+    var region by mutableStateOf(settings.loadRegion())
         private set
+    val selectedCountry: Country
+        get() = region.effectiveCountryISO.let { iso ->
+            demoCountries.firstOrNull { it.iso == iso } ?: Country(iso, countryName(iso))
+        }
     val steps = mutableStateListOf<PipelineStep>().apply { addAll(baseSteps()) }
     var isGenerating by mutableStateOf(false)
         private set
@@ -126,7 +134,8 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
         private set
     private var started = false
     private var didAutoSelectCountry = false
-    private var userOverrodeCountry = false
+    // A country choice is kept across restarts in region.countryISO.
+    private val userOverrodeCountry: Boolean get() = region.countryISO != null
     private var logSeq = 0L
 
     val isReady: Boolean get() = sdkState is SdkState.Ready
@@ -144,6 +153,23 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
                 "Allow precise location for those."
         if (started) return
         started = true
+        startSdk()
+    }
+
+    /** "Answer area questions at PLAUSIBLE": persist it and restart the SDK with it. */
+    fun setAnswerAreaAtPlausible(on: Boolean) {
+        if (on == settings.answerAreaAtPlausible) return
+        settings.answerAreaAtPlausible = on
+        // Before location is granted the SDK isn't running; the first start reads the setting.
+        if (!started || isGenerating) return
+        sdk?.close()
+        sdk = null
+        lastResult = null
+        log("sdk restart: plausible area answers ${if (on) "on" else "off"}")
+        startSdk()
+    }
+
+    private fun startSdk() {
         sdkState = SdkState.Starting
         markActive("init")
         log("sdk.start requested")
@@ -151,14 +177,14 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
             val t0 = System.currentTimeMillis()
             try {
                 val config = OctetConfig(
-                    licenseKey = BuildConfig.OCTET_LICENSE_KEY,
                     proofUploadUrl = if (settings.uploadsEnabled) BuildConfig.OCTET_ACTIVATION_SERVER_URL else null,
                     creditServiceUrl = channelCreditServiceUrl(BuildConfig.OCTET_ACTIVATION_SERVER_URL),
                     advanced = AdvancedConfig(
                         activationServerUrl = BuildConfig.OCTET_ACTIVATION_SERVER_URL,
                         logLevel = channelLogLevel(getApplication()),
                         playIntegrityCloudProjectNumber =
-                            BuildConfig.OCTET_PI_CLOUD_PROJECT.takeIf { it != 0L }),
+                            BuildConfig.OCTET_PI_CLOUD_PROJECT.takeIf { it != 0L },
+                        acceptPlausibleContainment = settings.answerAreaAtPlausible),
                 )
                 val s = Octet.start(getApplication(), config)
                 sdk = s
@@ -185,14 +211,30 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
     fun onLocation(lat: Double, lon: Double) {
         val first = userLocation == null
         userLocation = lat to lon
-        if (first) autoSelectCountry(lat, lon)
+        if (first) {
+            autoSelectCountry(lat, lon)
+            // Circle / ellipse / box default to where the device is.
+            updateRegion { it.withLocationIfEmpty(lat, lon) }
+        }
     }
 
     // MARK: - region selection
 
-    fun userSelectedCountry(c: Country) {
-        selectedCountry = c
-        userOverrodeCountry = true
+    /** Change the region choice; persists it (minus coordinates) when it changed. */
+    fun updateRegion(change: (RegionChoice) -> RegionChoice) {
+        val next = change(region)
+        if (next != region) {
+            region = next
+            settings.saveRegion(next)
+        }
+    }
+
+    fun userSelectedCountry(c: Country) = updateRegion { it.copy(countryISO = c.iso) }
+
+    /** "Use my location": centre (and box) from the latest fix. */
+    fun useCurrentLocation() {
+        val (lat, lon) = userLocation ?: return
+        updateRegion { it.withLocation(lat, lon) }
     }
 
     private fun autoSelectCountry(lat: Double, lon: Double) {
@@ -207,7 +249,7 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
                 }.getOrNull()
             } ?: return@launch
             if (!userOverrodeCountry) {
-                demoCountries.firstOrNull { it.iso == iso }?.let { selectedCountry = it }
+                demoCountries.firstOrNull { it.iso == iso }?.let { c -> updateRegion { it.copy(gpsCountryISO = c.iso) } }
             }
         }
     }
@@ -217,16 +259,19 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
     fun generate() {
         val activeSdk = sdk ?: return
         if (isGenerating) return
+        // Snapshot the choice: the proof is stored under what was asked, even if
+        // the fields are edited while it runs.
+        val choice = region
+        val query = choice.makeRegion() ?: return
         isGenerating = true
         lastResult = null
         resetForGenerate()
-        log(if (forceFresh) "generate: region ${selectedCountry.iso} (force-fresh)" else "generate: region ${selectedCountry.iso}")
+        log(if (forceFresh) "generate: region ${choice.logTag} (force-fresh)" else "generate: region ${choice.logTag}")
         viewModelScope.launch {
             val battStart = readBattery()
             val t0 = System.currentTimeMillis()
             val animator = launch { animateSteps() }
-            val verdict = activeSdk.loc.isWithin(
-                OctetRegion.country(selectedCountry.iso), Instant.now(), forceFresh = forceFresh)
+            val verdict = activeSdk.loc.isWithin(query, Instant.now(), forceFresh = forceFresh)
             // Let the pipeline animation finish its minimum run so a fast (cached)
             // proof is still a visibly NEW run, not a silent flash of the old marks.
             animator.join()
@@ -242,7 +287,7 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
             var stored: StoredProof? = null
             val proof = verdict.proof
             if (proof != null) {
-                val sp = makeStoredProof(proof, verdict.result, score)
+                val sp = makeStoredProof(proof, choice, verdict.result, score)
                 val isNew = store.add(sp)
                 stored = sp
                 log(if (isNew) "proof built (${proof.proofBytes.size} B) · stored" else "proof already stored")
@@ -251,13 +296,16 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
                 log("no proof produced (${verdict.reason})")
             }
 
+            val indeterminate = verdict.result == OctetVerdict.Result.INDETERMINATE
             lastResult = GenerateResult(
                 result = verdict.result,
-                regionLabel = selectedCountry.name,
+                regionLabel = choice.label,
                 score = score,
                 fresh = fresh,
                 stored = stored,
                 battery = battery,
+                reasonText = if (indeterminate) indeterminateText(verdict.reason, choice.kind) else null,
+                reasonCode = if (indeterminate && channelShowsReasonCode) verdict.reason.name else null,
             )
             battery?.mAh?.let { log("battery: %.2f mAh this run".format(it)) }
             isGenerating = false
@@ -265,24 +313,27 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /**
-     * A licence that doesn't expose the score gets a ConfidenceSummary of
-     * neutral values only (0, empty). That means "not reported", not "weak", so the sample
+     * A licence that doesn't expose the score gets `overallScore = 0` (4.0 dropped the other
+     * summary fields). That means "not reported", not "weak", so the sample
      * shows no score or bucket rather than a red LOW 0.00. Read from the summary, not
      * `LocationProof.spoofingVerdict`: the public flavour pins a published SDK that predates
      * that field. LOCKSTEP with iOS `reportedScore`.
      */
     private fun reportedScore(verdict: OctetVerdict): Double? {
         val c = verdict.confidence
-        val hidden = c.overallScore == 0.0 && c.spoofingRiskScore == 0.0 &&
-            c.sensorContributions.isEmpty() && c.flags.isEmpty()
-        return if (hidden) null else c.overallScore
+        return if (c.overallScore == 0.0) null else c.overallScore
     }
 
-    private fun makeStoredProof(proof: LocationProof, result: OctetVerdict.Result, score: Double?) = StoredProof(
+    private fun makeStoredProof(
+        proof: LocationProof,
+        choice: RegionChoice,
+        result: OctetVerdict.Result,
+        score: Double?,
+    ) = StoredProof(
         id = UUID.randomUUID().toString(),
         proofB64 = Base64.encodeToString(proof.proofBytes, Base64.NO_WRAP),
-        regionISO = selectedCountry.iso,
-        regionLabel = selectedCountry.name,
+        regionISO = if (choice.kind == RegionKind.COUNTRY) choice.effectiveCountryISO else null,
+        regionLabel = choice.label,
         level = levelLabel(proof.level),
         generatedAtMs = proof.timestampMs,
         createdAtMs = System.currentTimeMillis(),
@@ -290,6 +341,8 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
         predicateResult = resultLabel(result),
         imported = false,
         sizeBytes = proof.proofBytes.size,
+        regionType = choice.kind.key,
+        regionParams = choice.params,
     )
 
     // MARK: - verify
@@ -441,4 +494,36 @@ class SampleViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun levelLabel(l: ProofLevel) = l.name
+
+    /** Why an answer is INDETERMINATE, plus the setting hint when it would help. LOCKSTEP
+     *  with iOS `AppModel.indeterminateText`: same words on both platforms. */
+    private fun indeterminateText(reason: OctetVerdict.ReasonCode, kind: RegionKind): String {
+        val text = reasonText(reason)
+        val hint = reason == OctetVerdict.ReasonCode.INSUFFICIENT_PRECISION &&
+            kind.belowSubdivision && !settings.answerAreaAtPlausible
+        return if (hint) "$text Turn on 'Answer area questions at PLAUSIBLE' to answer it." else text
+    }
+
+    private fun reasonText(reason: OctetVerdict.ReasonCode): String = when (reason) {
+        OctetVerdict.ReasonCode.INSUFFICIENT_PRECISION -> "This location can't be proven this precisely now."
+        OctetVerdict.ReasonCode.NO_PROOF_AT_RESOLUTION -> "No proof this precise is available yet."
+        OctetVerdict.ReasonCode.NO_FIX -> "No location fix yet. Wait a moment and try again."
+        OctetVerdict.ReasonCode.STALE_FIX -> "The last location fix is too old to answer this."
+        OctetVerdict.ReasonCode.REGION_UNRESOLVED -> "The current region couldn't be worked out."
+        OctetVerdict.ReasonCode.SPOOFING_DETECTED -> "The location looks faked, so there is no answer."
+        OctetVerdict.ReasonCode.MOCK_LOCATION_DETECTED -> "A mock location is on, so there is no answer."
+        OctetVerdict.ReasonCode.TAMPERING -> "This device looks modified, so there is no answer."
+        OctetVerdict.ReasonCode.ATTESTATION_FAILED -> "The device check failed."
+        OctetVerdict.ReasonCode.PERMISSION_REQUIRED -> "Location permission is needed."
+        OctetVerdict.ReasonCode.LICENSE_INACTIVE -> "The license isn't active."
+        OctetVerdict.ReasonCode.SDK_NOT_RUNNING -> "The SDK isn't running."
+        OctetVerdict.ReasonCode.FUTURE_TIME -> "The question asks about a time in the future."
+        OctetVerdict.ReasonCode.NOT_YET_RELEASED -> "This SDK can't answer this question yet."
+        OctetVerdict.ReasonCode.CALLER_CONTENT_NOT_ENABLED -> "This request uses a feature the license doesn't include."
+        OctetVerdict.ReasonCode.INVALID_SESSION_NONCE,
+        OctetVerdict.ReasonCode.INVALID_DECISION_REF,
+        OctetVerdict.ReasonCode.INVALID_DECISION_TIME,
+        OctetVerdict.ReasonCode.INVALID_CALLER_CONTENT -> "The question wasn't valid."
+        else -> "No answer this time."
+    }
 }

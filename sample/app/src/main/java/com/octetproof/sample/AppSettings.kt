@@ -2,6 +2,7 @@ package com.octetproof.sample
 
 import android.content.Context
 import androidx.compose.runtime.mutableStateOf
+import kotlinx.serialization.json.Json
 import kotlin.reflect.KProperty
 
 /**
@@ -23,4 +24,20 @@ class AppSettings(context: Context) {
 
     /** Applied at Octet.start; flipping it shows a "needs restart" hint. */
     var uploadsEnabled: Boolean by BoolPref("uploadsEnabled", true)
+
+    /** `AdvancedConfig.acceptPlausibleContainment`, set at Octet.start. On in the sample
+     *  (the SDK default is off); changing it restarts the SDK. Mirrors iOS. */
+    var answerAreaAtPlausible: Boolean by BoolPref("answerAreaAtPlausible", true)
+
+    private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+
+    /** The Generate screen's region type and parameters, kept across restarts.
+     *  Coordinates are not part of the encoding (see [RegionChoice]). */
+    fun loadRegion(): RegionChoice = runCatching {
+        json.decodeFromString(RegionChoice.serializer(), prefs.getString("regionChoice", null)!!)
+    }.getOrNull()?.takeIf { it.kind in RegionKind.offered } ?: RegionChoice()
+
+    fun saveRegion(choice: RegionChoice) {
+        prefs.edit().putString("regionChoice", json.encodeToString(RegionChoice.serializer(), choice)).apply()
+    }
 }

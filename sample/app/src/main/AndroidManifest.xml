@@ -5,10 +5,17 @@
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <!-- Step counter access for the SDK. Without it the pedometer reports
-         0 steps. -->
+         0 steps. Opt-in since SDK 4.0.0: the SDK no longer declares it. -->
     <uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+    <!-- Opt-in since SDK 4.0.0: keeps location collection running while the
+         sample is off screen (walks with the screen locked). The SDK no longer
+         declares it; without it the SDK collects only while the app is on screen. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Shows the location foreground service's notification on Android 13+;
+         without it the service still runs, its notification hidden. Asked at
+         runtime after location. Opt-in since SDK 4.0.0. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.HIGH_SAMPLING_RATE_SENSORS" />
 
     <!-- osmdroid fetches OpenStreetMap tiles over HTTP and caches them

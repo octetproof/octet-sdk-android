@@ -7,6 +7,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,10 +22,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -32,6 +40,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -46,6 +55,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.navigation.NavController
@@ -78,24 +89,12 @@ fun GenerateScreen(vm: SampleViewModel, nav: NavController) {
                 )
             }
         }
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Region", color = Color.Gray)
-                Spacer(Modifier.weight(1f))
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.clickable { regionSheet = true },
-                ) {
-                    Text("${vm.selectedCountry.name} (${vm.selectedCountry.iso})", color = Theme.accent)
-                    Icon(Icons.Filled.ChevronRight, null, tint = Theme.accent)
-                }
-            }
-        }
+        item { RegionSection(vm, onPickCountry = { regionSheet = true }) }
         item { OsmMap(vm.userLocation, Modifier.fillMaxWidth().height(200.dp).clip(RoundedCornerShape(14.dp))) }
         item {
             Button(
                 onClick = { vm.generate() },
-                enabled = vm.isReady && !vm.isGenerating,
+                enabled = vm.isReady && !vm.isGenerating && vm.region.problem == null,
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 if (vm.isGenerating) {
@@ -118,6 +117,23 @@ fun GenerateScreen(vm: SampleViewModel, nav: NavController) {
                     checked = vm.forceFresh,
                     onCheckedChange = { vm.forceFresh = it },
                     enabled = !vm.isGenerating,
+                )
+            }
+        }
+        item {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Answer area questions at PLAUSIBLE", style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        "Lets city, circle, ellipse and box questions be answered from a plausible location, " +
+                            "not only a verified one. Off is the SDK default. Changing it restarts the SDK.",
+                        style = MaterialTheme.typography.bodySmall, color = Color.Gray,
+                    )
+                }
+                Switch(
+                    checked = vm.settings.answerAreaAtPlausible,
+                    onCheckedChange = { vm.setAnswerAreaAtPlausible(it) },
+                    enabled = !vm.isGenerating && vm.sdkState !is SdkState.Starting,
                 )
             }
         }
@@ -151,6 +167,180 @@ private fun Header(vm: SampleViewModel, nav: NavController) {
     }
 }
 
+/**
+ * Region type dropdown, then that type's parameters, then why Generate is
+ * disabled (if it is). Every field writes into `vm.region`, which validates and
+ * persists it. Mirrors iOS GenerateView.regionRow + RegionParamsView.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun RegionSection(vm: SampleViewModel, onPickCountry: () -> Unit) {
+    val r = vm.region
+    val enabled = !vm.isGenerating
+    val set: ((RegionChoice) -> RegionChoice) -> Unit = vm::updateRegion
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Region type", color = Color.Gray)
+            Spacer(Modifier.weight(1f))
+            var open by remember { mutableStateOf(false) }
+            Box {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable(enabled) { open = true },
+                ) {
+                    Text(r.kind.title, color = Theme.accent)
+                    Icon(Icons.Filled.ArrowDropDown, null, tint = Theme.accent)
+                }
+                DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+                    RegionKind.offered.forEach { k ->
+                        DropdownMenuItem(
+                            text = { Text(k.title) },
+                            onClick = { set { it.copy(kind = k) }; open = false },
+                        )
+                    }
+                }
+            }
+        }
+        when (r.kind) {
+            RegionKind.COUNTRY -> Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Country", color = Color.Gray)
+                Spacer(Modifier.weight(1f))
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.clickable(enabled) { onPickCountry() },
+                ) {
+                    Text("${vm.selectedCountry.name} (${vm.selectedCountry.iso})", color = Theme.accent)
+                    Icon(Icons.Filled.ChevronRight, null, tint = Theme.accent)
+                }
+            }
+            RegionKind.SUBDIVISION -> ParamField("ISO 3166-2 code", r.subdivision, "GB-ENG", enabled, caps = true) { v ->
+                set { it.copy(subdivision = v) }
+            }
+            RegionKind.CITY -> ParamField("City", r.city, "London", enabled) { v -> set { it.copy(city = v) } }
+            RegionKind.CIRCLE -> {
+                CentreFields(vm, r, enabled)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    circleRadiiM.forEach { m ->
+                        FilterChip(
+                            selected = r.radiusM == m,
+                            onClick = { set { it.copy(radiusM = m) } },
+                            label = { Text(if (m >= 1_000) "${m / 1_000} km" else "$m m") },
+                            enabled = enabled,
+                        )
+                    }
+                }
+            }
+            RegionKind.ELLIPSE -> {
+                CentreFields(vm, r, enabled)
+                ParamField("Semi-major axis (m)", r.semiMajorM, "200", enabled, KeyboardType.Decimal) { v ->
+                    set { it.copy(semiMajorM = v) }
+                }
+                ParamField("Semi-minor axis (m)", r.semiMinorM, "100", enabled, KeyboardType.Decimal) { v ->
+                    set { it.copy(semiMinorM = v) }
+                }
+                ParamField("Rotation (°)", r.rotationDeg, "0", enabled, KeyboardType.Decimal) { v ->
+                    set { it.copy(rotationDeg = v) }
+                }
+            }
+            RegionKind.BOX -> {
+                LocationButton(vm, enabled)
+                ParamField("Latitude min", r.latMin, "", enabled, SIGNED) { v -> set { it.copy(latMin = v) } }
+                ParamField("Latitude max", r.latMax, "", enabled, SIGNED) { v -> set { it.copy(latMax = v) } }
+                ParamField("Longitude min", r.lonMin, "", enabled, SIGNED) { v -> set { it.copy(lonMin = v) } }
+                ParamField("Longitude max", r.lonMax, "", enabled, SIGNED) { v -> set { it.copy(lonMax = v) } }
+                AltitudeFields(vm, r, enabled)
+            }
+            RegionKind.CELLS -> CellFields(vm, r, enabled)
+            RegionKind.EARTH -> ParamField("Max altitude (m)", r.earthMaxAltM, "10000", enabled, KeyboardType.Decimal) { v ->
+                set { it.copy(earthMaxAltM = v) }
+            }
+            RegionKind.VOXELS -> {
+                CellFields(vm, r, enabled)
+                AltitudeFields(vm, r, enabled)
+            }
+        }
+        r.problem?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = Theme.warn) }
+    }
+}
+
+/** Signed numbers (coordinates, altitudes): the decimal keypad has no minus key. */
+private val SIGNED = KeyboardType.Text
+
+@Composable
+private fun LocationButton(vm: SampleViewModel, enabled: Boolean) {
+    TextButton(onClick = { vm.useCurrentLocation() }, enabled = enabled && vm.userLocation != null) {
+        Icon(Icons.Filled.MyLocation, null, Modifier.size(18.dp))
+        Spacer(Modifier.width(6.dp))
+        Text("Use my location")
+    }
+}
+
+@Composable
+private fun CentreFields(vm: SampleViewModel, r: RegionChoice, enabled: Boolean) {
+    LocationButton(vm, enabled)
+    ParamField("Centre latitude", r.lat, "", enabled, SIGNED) { v -> vm.updateRegion { it.copy(lat = v) } }
+    ParamField("Centre longitude", r.lon, "", enabled, SIGNED) { v -> vm.updateRegion { it.copy(lon = v) } }
+}
+
+@Composable
+private fun AltitudeFields(vm: SampleViewModel, r: RegionChoice, enabled: Boolean) {
+    ParamField("Altitude min (m)", r.altMinM, "-100", enabled, SIGNED) { v -> vm.updateRegion { it.copy(altMinM = v) } }
+    ParamField("Altitude max (m)", r.altMaxM, "1000", enabled, SIGNED) { v -> vm.updateRegion { it.copy(altMaxM = v) } }
+}
+
+/** The SDK has no public lat/lon → S2 cell helper, so the cell is a token:
+ *  typed in, or a sample cell (London) at a chosen level. */
+@Composable
+private fun CellFields(vm: SampleViewModel, r: RegionChoice, enabled: Boolean) {
+    ParamField("S2 cell token", r.s2Token, "487604cc", enabled) { v -> vm.updateRegion { it.copy(s2Token = v) } }
+    var open by remember { mutableStateOf(false) }
+    Box {
+        TextButton(onClick = { open = true }, enabled = enabled) {
+            Icon(Icons.Filled.GridOn, null, Modifier.size(18.dp))
+            Spacer(Modifier.width(6.dp))
+            Text("Sample cell (London) at level…")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            S2Token.sampleLevels.forEach { level ->
+                DropdownMenuItem(
+                    text = { Text("Level $level") },
+                    onClick = {
+                        val token = S2Token.token(S2Token.parent(S2Token.SAMPLE_LEAF, level))
+                        vm.updateRegion { it.copy(s2Token = token) }
+                        open = false
+                    },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ParamField(
+    label: String,
+    value: String,
+    placeholder: String,
+    enabled: Boolean,
+    keyboard: KeyboardType = KeyboardType.Text,
+    caps: Boolean = false,
+    onChange: (String) -> Unit,
+) {
+    OutlinedTextField(
+        value = value,
+        onValueChange = onChange,
+        label = { Text(label) },
+        placeholder = { Text(placeholder) },
+        singleLine = true,
+        enabled = enabled,
+        keyboardOptions = KeyboardOptions(
+            capitalization = if (caps) KeyboardCapitalization.Characters else KeyboardCapitalization.None,
+            autoCorrectEnabled = false,
+            keyboardType = keyboard,
+        ),
+        modifier = Modifier.fillMaxWidth(),
+    )
+}
+
 @Composable
 private fun PipelineCard(vm: SampleViewModel) {
     SampleCard {
@@ -179,10 +369,11 @@ private fun ResultCard(result: GenerateResult, nav: NavController) {
         com.octetproof.sdk.api.OctetVerdict.Result.NO -> StatusKind.BAD
         com.octetproof.sdk.api.OctetVerdict.Result.INDETERMINATE -> StatusKind.WARN
     }
+    // The answer, then the question, e.g. "Yes · Within 50 m of 51.50, −0.12".
     val headline = when (result.result) {
-        com.octetproof.sdk.api.OctetVerdict.Result.YES -> "Inside ${result.regionLabel}"
-        com.octetproof.sdk.api.OctetVerdict.Result.NO -> "Outside ${result.regionLabel}"
-        com.octetproof.sdk.api.OctetVerdict.Result.INDETERMINATE -> "Indeterminate"
+        com.octetproof.sdk.api.OctetVerdict.Result.YES -> "Yes · ${result.regionLabel}"
+        com.octetproof.sdk.api.OctetVerdict.Result.NO -> "No · ${result.regionLabel}"
+        com.octetproof.sdk.api.OctetVerdict.Result.INDETERMINATE -> "Indeterminate · ${result.regionLabel}"
     }
     // Fade + slight scale-in on every new result so a fresh run is unmistakable
     // even when it's fast (keyed on `result`, so each Generate re-animates).
@@ -210,6 +401,13 @@ private fun ResultCard(result: GenerateResult, nav: NavController) {
             if (result.stored != null) {
                 if (result.fresh) Chip("✓ fresh", Theme.pass) else Chip("cached")
             }
+        }
+        result.reasonText?.let { text ->
+            Spacer(Modifier.height(6.dp))
+            Text(text, style = MaterialTheme.typography.bodySmall)
+        }
+        result.reasonCode?.let { code ->
+            Text(code, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace, color = Color.Gray)
         }
         result.battery?.let { b ->
             Spacer(Modifier.height(6.dp))

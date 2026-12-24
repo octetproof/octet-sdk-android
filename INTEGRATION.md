@@ -11,7 +11,7 @@ the host app manifest / runtime by platform mandate.
 As of 2.0.0 the SDK activates by **attesting the device**: at `Octet.start` it
 proves the device with a **hardware key-attestation certificate chain**
 (StrongBox/TEE, rooting to Google's hardware attestation root) and bootstraps its
-licence from the Octet backend. There is no license key to paste; a device that
+licence from the Octet backend. A device that
 cannot attest and carries no sandbox token fails closed.
 
 **What you need**
@@ -20,11 +20,14 @@ cannot attest and carries no sandbox token fails closed.
   emulator can't produce production attestation.
 - Your app registered with Octet, so the backend recognises it. Sign up at
   [octetproof.com](https://octetproof.com).
+- With Play App Signing, register **every** signing certificate SHA-256 that Play
+  Console lists for the app, not the upload certificate. On Android 17 and later a
+  device can present any of them, and a device whose certificate isn't registered
+  fails `Octet.start` with `AppNotRegistered`.
 
-`OctetConfig.licenseKey` is deprecated. `Octet.start` ignores it, so leave it
-out: `OctetConfig()` needs no arguments. It will be removed in the next major
-version. (This is separate from Play Integrity, which remains an optional
-per-proof device attestation. See "Device attestation" below.)
+`OctetConfig()` needs no arguments. (Activation is separate from Play Integrity,
+which is an opt-in per-proof device attestation. See "Device attestation"
+below.)
 
 ### Emulator, CI, and non-attesting builds — sandbox bootstrap
 
@@ -52,38 +55,96 @@ Console permission declarations + Data Safety form:
 | `INTERNET` | License activation (attested bootstrap) + proof upload | install | — |
 | `ACCESS_FINE_LOCATION` | Core — the location the SDK proves | runtime | request before `Octet.start(...)` |
 | `ACCESS_COARSE_LOCATION` | Country-tier proofs / fallback | runtime | paired with fine |
-| `ACTIVITY_RECOGNITION` | Motion classification (proof confidence) | runtime (API 29+) | disclose in Data Safety |
-| `FOREGROUND_SERVICE` + `FOREGROUND_SERVICE_LOCATION` | Proof generation runs as an **in-use** foreground service | install | declare the `location` FGS type; no video needed (in-use) |
+| `FOREGROUND_SERVICE` | Base permission for the optional location foreground service below | install | — |
 | `WAKE_LOCK` | Keep the device responsive during long fix windows | install | — |
 
-**Intentionally NOT declared (as of SDK 1.2.0):**
-`ACCESS_BACKGROUND_LOCATION` and `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. The
-supported flow is on-demand, **foreground** proof generation — every proof is
-taken while your app is in the foreground (e.g. on a login / consent screen), so
-neither is needed. Both are Google Play review landmines (mandatory
-background-location review; restricted battery permission with a narrow
-allowed-use list), so the SDK no longer merges them into your app. If a future
-release adds background proof generation it will be **opt-in**, not a blanket
-merge.
+**Intentionally NOT declared:** `REQUEST_IGNORE_BATTERY_OPTIMIZATIONS`. It is a
+restricted permission with extra Google Play review, and the SDK does not need it.
 
 The SDK also deliberately does **not** declare media / external-storage
 permissions (`READ_MEDIA_*`, `READ_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE`):
 all SDK file I/O is to the app's internal `filesDir` / `cacheDir`, which needs no
 permission.
 
-**Runtime permissions to request from the user** (Android 6 / API 23+):
+### Permissions your app declares
+
+The SDK does not merge these into your app (SDK 4.0.0 and later). Declare the ones
+you use in your own manifest; the SDK checks your manifest and turns off what each
+one enables when it is missing:
+
+| Permission | Declare it when | Without it | Play notes |
+|---|---|---|---|
+| `FOREGROUND_SERVICE_LOCATION` | `background` is `QUIET` and location should keep running while your app is off screen, or `background` is `DETAILED`. | Location runs only while your app is on screen, and `DETAILED` works like `QUIET`. Proofs taken on screen work the same. | declare the `location` FGS type |
+| `ACTIVITY_RECOGNITION` | You want step and motion data in proofs. Recommended with `background` on. Also request it at runtime. | Step and motion data are off. With `background` on, the SDK still works while your app is closed, but notices that the person is moving later. | runtime (API 29+); disclose in Data Safety |
+| `POST_NOTIFICATIONS` | You declare `FOREGROUND_SERVICE_LOCATION` and want the location notification visible on Android 13 and later. Also request it at runtime. | The foreground service still runs; its notification is hidden. | runtime (API 33+) |
+| `RECEIVE_BOOT_COMPLETED` | `background` is on. Most apps already have it, because a library the SDK uses adds it; declare it yourself only if your build removes it. | After the phone restarts, the background waits until the person next opens your app. | install |
+| `ACCESS_BACKGROUND_LOCATION` | `background` is on. Also needs the person's "Allow all the time" grant. | Nothing wakes your app; the SDK works only while your app is open. | runtime (API 29+); background-location review |
+
+```xml
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+<uses-permission android:name="android.permission.ACTIVITY_RECOGNITION" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+<!-- Only with background on: -->
+<uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+```
+
+When `FOREGROUND_SERVICE_LOCATION` or `ACTIVITY_RECOGNITION` is missing, the SDK logs a
+warning naming it (tag `OctetPermissions`) once per process. What `background` needs
+and is missing is named at `Octet.start` (tag `OctetBackground`). The SDK never
+crashes for a missing permission.
+
+### Permissions to request from the user
+
+Android 6 (API 23) and later:
 
 | Permission | When to request | Notes |
 |---|---|---|
 | `ACCESS_FINE_LOCATION` | Before `Octet.start(...)`. | SDK refuses to start without it. |
-| `ACTIVITY_RECOGNITION` | Before `Octet.start(...)`. | Android 10+. Motion-classification features degrade gracefully if denied, but request it for full proof confidence. |
+| `ACTIVITY_RECOGNITION` | Before `Octet.start(...)`, if you declared it. | Android 10+. Motion-classification features degrade gracefully if denied, but request it for full proof confidence. |
+| `POST_NOTIFICATIONS` | Before `Octet.start(...)`, if you declared it. | Android 13+. Without it the location notification is hidden. |
+| `ACCESS_BACKGROUND_LOCATION` | Only with `background` on, after fine location is granted. | Android 10+ asks for it in a separate prompt. You declare it. |
+
+---
+
+## Working while your app is closed
+
+The SDK can keep working while your app is closed, and `background` on `OctetConfig`
+controls it. The default is `QUIET`. The SDK never asks for a permission: until your app has
+the setup listed below, it works only while your app is open. To switch the background
+off, set `OFF`. With it off, the SDK stops collecting when your app leaves the screen, even
+if your app declares `FOREGROUND_SERVICE_LOCATION`, and starts again when your app is back:
+
+```kotlin
+val sdk = Octet.start(context, OctetConfig(background = BackgroundMode.OFF))
+```
+
+| `background` | What the SDK does | What the person sees |
+|---|---|---|
+| `OFF` | Works only while your app is open. Registers nothing that wakes your app. | Nothing new. |
+| `QUIET` (default) | Keeps working while your app is closed. Android wakes the SDK from time to time, for a few seconds each time. Your app can also ask for a proof while it is in the background. | Nothing. |
+| `DETAILED` | Like `QUIET`, and while the person is on the move location keeps running in full between wakes. | The ongoing location notification. Set its look as in [The location notification](#the-location-notification). |
+
+`QUIET` and `DETAILED` need the permissions in
+[Permissions your app declares](#permissions-your-app-declares) that are marked for
+`background`, and location "Allow all the time" with precise location on from the person.
+We recommend `ACTIVITY_RECOGNITION` with the person's physical activity grant as well:
+without it the SDK keeps working while your app is closed, but notices a move later. `DETAILED` also
+needs `FOREGROUND_SERVICE_LOCATION`, and on Android 13 and later `POST_NOTIFICATIONS`
+with the person's notification grant, or the notification is hidden.
+
+The SDK declares its own service and receivers. If something above is missing,
+`Octet.start` logs one line with the tag `OctetBackground` that names it, and the SDK
+keeps working while your app is open. A later `Octet.start` with `OFF` turns the
+background off and removes everything the SDK registered.
 
 ---
 
 ## The location notification
 
-While the SDK collects location, Android shows an ongoing notification for its
-location foreground service. By default it reads "Location active" / "Confirming
+If you declare `FOREGROUND_SERVICE_LOCATION`, the SDK collects location in a
+foreground service and Android shows an ongoing notification for it. Without the
+permission there is no foreground service and no notification. By default it reads "Location active" / "Confirming
 your location in the background", with a location icon, and a tap does nothing.
 It appears inside your app, so you can set your own:
 
@@ -168,6 +229,13 @@ the SDK from receiving remote configuration. They add:
   caught at the SDK's public API boundary, with any message mapped to a fixed enum
   (`license` / `region_decode` / … / `unknown`) — never the raw message, never
   PII; capped at 50 distinct pairs.
+- **Location consistency counters.** Two counts made of fixed labels only. One
+  records whether the country the SDK reads from its built-in border map agrees
+  with the country it resolved, and a reason category when it does not. The
+  other records, at the first position after the app restarts, whether that
+  position is consistent with the last one the SDK stored, with the time gap and
+  the average speed between them as ranges. The stored position stays encrypted
+  on the device. Still no coordinates and no country codes.
 
 **Your control.** All of the above, base and gated, stops entirely when
 `telemetryEnabled = false`. No counters are recorded, the persisted file is
@@ -187,7 +255,7 @@ Console **Data safety** form. iOS ships the equivalent as a bundled
 
 | Data | Collected (leaves device) | Purpose | Linked to identity | Tracking |
 |---|---|---|---|---|
-| Precise location | Only if you set `proofUploadUrl` (a proof at the default city level contains the exact coordinates), or in a gateway mode (country and state lookups send full-precision coordinates to `{gateway}/ext/geo/reverse`) | App functionality (location proofs) | No¹ | No |
+| Precise location | Only if you set `proofUploadUrl` and query circles (a circle proof's claimed area can be smaller than 3 km²), or in a gateway mode (country and state lookups send full-precision coordinates to `{gateway}/ext/geo/reverse`) | App functionality (location proofs) | No¹ | No |
 | Coarse location | Yes, as country and subdivision codes in the diagnostic signals, and in uploaded proofs if you set `proofUploadUrl` | App functionality (country-tier proofs), Analytics (region codes in the diagnostic signals) | No¹ | No |
 | Device ID (device fingerprint) | Yes — license activation + bound into proofs | App functionality / anti-fraud | No¹ | No |
 | Product interaction (usage counters) | Yes, unless `telemetryEnabled = false` | Analytics: usage counters and per-proof events, no coordinates | No | No |
@@ -279,6 +347,7 @@ run-your-own-proxy mode.
 | `/v1/exposure` | `https://api.octetproof.com/v1/…` | **both SDKs**. Usage reporting. Sent only with `telemetryEnabled` on. Body not signed. |
 | `/v1/network/observe` | `https://api.octetproof.com/v1/…` | **both SDKs**. A `GET` with no body. |
 | `/v1/integrity/decode` | `https://api.octetproof.com/v1/…` | **both SDKs**. Sent only when your app calls `Octet.verifyOnline` with a Play Integrity decoder. Body not signed. |
+| `/v1/timestamp` | `https://api.octetproof.com/v1/…` | **both SDKs**. A `POST` that gets a timestamp receipt for background proofs. The reply is signed: never modify it. When the call fails, the SDK makes the proof without a receipt. |
 | `/ext/gnss/…` | `https://cddis.nasa.gov/archive/gnss/data/daily/…` (fallback `https://igs.ign.fr/pub/igs/data/…`) | **Android SDK only** — GNSS ephemeris (large files; may need NASA Earthdata credentials) |
 | `/ext/geo/…` | `https://api.octetproof.com/ext/geo/…` | **both SDKs**. **First-party & bearer-authed** — forward it like a `/v1/…` route (preserve `Authorization`, send `Host: api.octetproof.com`), not like the third-party `ext` routes above. |
 
@@ -404,9 +473,11 @@ export default {
       fallbackAfterFailures = 3)   // consecutive transport failures before it trips
   ```
 - **Zero Google attestation calls, at the cost of un-attested proofs (`osAttestationInGatewayModes`, default on):**
-  in a gateway mode the SDK still runs per-proof **Play Integrity** (→Google) by default —
-  an OS call that can't be proxied. Set `osAttestationInGatewayModes = false` to skip it,
-  so the app makes **zero** Google attestation calls. The trade-off is deliberate and
+  Play Integrity is off by default, so a gateway mode makes no Play Integrity calls
+  unless you set `playIntegrityEnabled = true`. If you have, the SDK runs it in gateway
+  modes too, and it is an OS call that can't be proxied. Set
+  `osAttestationInGatewayModes = false` to skip it in gateway modes, so the app makes
+  **zero** Google attestation calls. The trade-off is deliberate and
   visible on the wire: those proofs are signed by the device key but are not
   hardware-*attested*, and a verifier reports them `attested = false` — its
   attestation-required gate **fails** them. Gate your own acceptance on the proof's
@@ -471,52 +542,101 @@ actually achieved, and the acceptance decision lives at the verifier.
 
 ## Confidence score and assurance tier
 
-By default, the SDK reports **no confidence score and no assurance tier**:
+In this release the SDK reports **no confidence score**, and by default it reports **no
+assurance tier**:
 
-- `confidence` on a verdict or proof holds neutral values (`overallScore` and
-  `spoofingRiskScore` are `0`, `sensorContributions` and `flags` are empty), and
-  `toStr()` prints no `conf=`.
+- `confidence.overallScore` on a verdict or proof is `0`, and `toStr()` prints no
+  `conf=`.
 - `proof.spoofingVerdict` is `UNSPECIFIED` (`"UNSPECIFIED"` in JSON).
-- `Octet.verify` reports no tier: `ProofVerification.spoofingVerdict` is empty and a
-  `requireVerdict` option is ignored (its check reports "not checked").
+- `Octet.verify` reports no tier: `ProofVerification.spoofingVerdict` is empty.
+- There is no verdict category: `verdictCategory` is empty (see below).
 
-These fields are deprecated and will be removed in the next major release. The answer
-itself (`result`, `level`, `reason`, `achievableLevel`) is unchanged. If you need more
-device intelligence or your own scoring logic, Octet offers it as a custom feature or
-license.
+`overallScore` stays in the API and is always `0` in this release, whatever your licence
+enables. The answer itself (`result`, `level`, `reason`, `achievableLevel`) is unchanged.
+If you need more device intelligence or your own scoring logic, Octet offers it as a
+custom feature or license.
 
 Disc queries are unaffected: with `OctetConfig.advanced.acceptPlausibleContainment = true` a disc query can return a lower-assurance
 `YES`; with it off (the default) it returns `INDETERMINATE` instead. Tight tolerances
 only pass with a tight location fix.
 
----|---|
+| Tier | Meaning |
+|---|---|
 | `VERIFIED` | Corroborated: independent evidence supports the fix. |
 | `PLAUSIBLE` | Lower assurance: the fix is consistent with your query but is **not** independently corroborated. |
+
+The tiers mean the same on Android and iOS. Only a proof whose position is
+independently corroborated is `VERIFIED`.
 
 Opt in with `OctetConfig.advanced.acceptPlausibleContainment = true` to receive a
 `PLAUSIBLE` disc; with it off (the default) a disc query returns `INDETERMINATE`
 rather than a lower-assurance `YES`. Gate on the tier your use case requires; do
 not treat the region granularity alone as assurance.
 
+### Verdict categories (new in 4.0.0)
+
+Where Octet has enabled the assurance tier for your licence, `proof.verdictCategory` and
+`ProofVerification.verdictCategory` carry a category from 1 to 5 (`VerdictCategory.LEVEL_1` to `LEVEL_5`). It is a
+label for the signed tier. Nothing about it is signed, and the proof bytes are the same with
+or without it. With the tier off, both are `null` and JSON has no `verdict_category`.
+
+| Level | `label` | Signed tier | Meaning |
+|---|---|---|---|
+| 5 | `HIGH` | `VERIFIED` | Independent evidence supports the location. |
+| 4 | `SUBSTANTIAL` | `PLAUSIBLE` | Nothing contradicts the location, but nothing independently corroborates it. |
+| 3 | `LOW` | none | The proof signs no tier: there is not enough evidence to grade it. |
+| 2 | `CONFLICTING` | `SUSPICIOUS` | The evidence disagrees with itself. |
+| 1 | `CONTRADICTED` | `NOT_PROVABLE` | The evidence does not support the location. |
+
+Build your logic on `level` and show `label`. In JSON the category is
+`"verdict_category":{"level":4,"label":"SUBSTANTIAL"}`. Handle all five levels.
+
+`Octet.verify` gives a category only when the tier is bound to the proof. A proof whose tier
+is not bound has no category, never `LOW`. The category describes the tier only, so check
+`isValid` first.
+
+Octet categories are not eIDAS levels of assurance and are not assessed against Implementing
+Regulation (EU) 2015/1502.
+
+**Showing a category to a person.** Don't present level 1 or 2 to a person as an accusation.
+An honest user can land there. Offer a retry or a human review rather than an automatic
+block.
+
 ---
 
 ## Device attestation
 
-When Google Play Integrity is available, the SDK requests a Play Integrity token and
-binds it into the proof through its nonce, which is part of the data the device key
-signs. The token is opaque on the device, so the proof records its status as
-`INTEGRITY_PENDING`, or `INTEGRITY_UNAVAILABLE` when no token could be obtained. With
-`osAttestationInGatewayModes = false` in a gateway mode, the SDK requests no token and
-the proof carries no Play Integrity status at all. A relying party's verifier decodes the token and decides what it means. A
-missing or non-compliant Play Integrity result does not stop the SDK from producing
-the proof. No integration code is required. It is part of proof generation. How often a fresh attestation is produced is configurable via
-`OctetConfig.advanced.attestationCadence` — `PerSession`, `Periodic(intervalSeconds)`
-(default), or `PerProof` (highest assurance, highest cost).
+Every proof carries the hardware key attestation of the key that signs it. No
+integration code is required. It is part of proof generation.
 
-Verifying a Play Integrity token needs a Google Cloud project. By default the SDK
-uses the project linked to your app in the Play Console. To bind a specific one,
-set `OctetConfig.advanced.playIntegrityCloudProjectNumber` to your Google Cloud
-project **number** (not the project ID).
+Google Play Integrity is an opt-in, off by default. With it off, the SDK makes no
+Play Integrity request and the proof records its Play Integrity status as
+`INTEGRITY_UNAVAILABLE`, with a reason saying the token was not requested.
+
+To add a Play Integrity token to proofs, set
+`OctetConfig.advanced.playIntegrityEnabled = true`. The SDK then requests a token
+when it starts and at most once per attestation window, and binds it into each
+proof through its nonce, which is part of the data the device key signs. The token
+is opaque on the device, so the proof records its status as `INTEGRITY_PENDING`, or
+`INTEGRITY_UNAVAILABLE` when no token could be obtained. Your backend decodes the
+token with the Google Cloud project linked to your app and decides what it means.
+Every token request counts against your app's daily Play Integrity quota. With
+`osAttestationInGatewayModes = false` in a gateway mode, the SDK requests no token and
+the proof carries no Play Integrity status at all. A missing or non-compliant Play
+Integrity result does not stop the SDK from producing the proof. How often a fresh
+token is requested is set by `OctetConfig.advanced.attestationCadence`:
+`PerSession`, `Periodic(intervalSeconds)` (default, one hour), or `PerProof` (highest
+cost). Under `Periodic`, a device that has moved to a new place gets a new token
+sooner, at most once every 15 minutes. The current token is kept on the device, so
+restarting the SDK inside the window makes no new request. Whatever the cadence, a
+token is never reused for more than an hour, so a token in a proof can be up to an hour
+old. If your backend checks the token's age, allow for it.
+
+By default the SDK uses the Google Cloud project linked to your app in the Play
+Console. To bind a specific one, set
+`OctetConfig.advanced.playIntegrityCloudProjectNumber` to your Google Cloud project
+**number** (not the project ID). Setting the number alone does not switch Play
+Integrity on.
 
 ### Bootstrapping your verifier — `attestationEnrolmentBundle()`
 
@@ -748,18 +868,21 @@ targeting those ABIs.
 
 ## Verifying your OctetSDK download
 
-Every release publishes a SHA-256 manifest and a build-provenance
-attestation so you can confirm the library you pulled is the genuine,
-unmodified Octet artifact built by our release pipeline.
+Every release publishes a SHA-256 manifest, a keyless Sigstore signature over it, and
+signed SLSA build provenance for the AARs. Use them to confirm the library you pulled is
+the genuine, unmodified Octet artifact built by our release pipeline.
 
 **Gradle verifies the library automatically.** Each artifact on the
 `mvn-repo` branch ships with a `.sha256` next to it, which Gradle checks
 on resolution — so the normal Maven-based install needs no extra step.
 
 **Manual verification.** The release also attaches the published AARs
-(`sdk-<version>.aar` plus the transitive `libpf-<version>.aar`), a
-consolidated `SHASUMS256.txt`, and a provenance bundle
-(`octet-android.sigstore.json`). Download them into one directory, then:
+(`sdk-<version>.aar` plus the transitive `libpf-<version>.aar`), a consolidated
+`SHASUMS256.txt`, its keyless Sigstore signature (`SHASUMS256.txt.sigstore.json`) and
+the build provenance (`octet-android.provenance.sigstore.json`). Download them into one
+directory, then run
+([cosign](https://docs.sigstore.dev/cosign/system_config/installation/) 3.x or later;
+replace `<version>` with the release version):
 
 ```sh
 # 1. Confirm the bytes match the published SHA-256.
@@ -768,23 +891,22 @@ shasum -a 256 -c SHASUMS256.txt
 # 2. Confirm the checksums were signed by the official release workflow
 #    (keyless Sigstore signature over the manifest).
 cosign verify-blob \
-  --certificate SHASUMS256.txt.pem \
-  --signature SHASUMS256.txt.sig \
+  --bundle SHASUMS256.txt.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp '^https://github.com/octetproof/octet-sdk/\.github/workflows/release-android\.yml@' \
   SHASUMS256.txt
 
-# 3. Confirm the AAR was built by the official release workflow.
-gh attestation verify sdk-<version>.aar \
-  --bundle octet-android.sigstore.json \
-  --repo octetproof/octet-sdk
+# 3. Confirm the build provenance: the AAR was built by the official release
+#    workflow from a tagged commit. Repeat for libpf-<version>.aar.
+cosign verify-blob-attestation \
+  --bundle octet-android.provenance.sigstore.json \
+  --type slsaprovenance1 \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp '^https://github.com/octetproof/octet-sdk/\.github/workflows/release-android\.yml@' \
+  sdk-<version>.aar
 ```
 
-Steps 1–2 (checksum + keyless cosign signature) are the required verification and
-must both report success. Step 3 (`gh attestation verify`) applies only when a
-`.sigstore.json` build-provenance bundle is attached to the release. Current releases
-ship **without** one, so skip step 3 if no bundle is present. Steps 2–3 use the attached files offline —
-the GitHub CLI and cosign are needed, but no special repository access.
+All three steps must report success. You need cosign, but no access to any repository.
 
 ---
 

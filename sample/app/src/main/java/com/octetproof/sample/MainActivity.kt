@@ -39,7 +39,13 @@ class MainActivity : ComponentActivity(), LocationListener {
     // Not required for the SDK to run.
     private val requestActivityRecognition = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
-    ) { /* result ignored: the SDK runs either way */ }
+    ) { maybeRequestNotifications() /* result ignored: the SDK runs either way */ }
+
+    // Best-effort: on API 33+ the location foreground service's notification shows only
+    // with POST_NOTIFICATIONS. Asked after activity recognition, one dialog at a time.
+    private val requestNotifications = registerForActivityResult(
+        ActivityResultContracts.RequestPermission(),
+    ) { /* result ignored: the service runs either way, its notification hidden */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -73,11 +79,22 @@ class MainActivity : ComponentActivity(), LocationListener {
     }
 
     private fun maybeRequestActivityRecognition() {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            maybeRequestNotifications()
+            return
+        }
         val granted = ContextCompat.checkSelfPermission(
             this, Manifest.permission.ACTIVITY_RECOGNITION,
         ) == PackageManager.PERMISSION_GRANTED
         if (!granted) requestActivityRecognition.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+        else maybeRequestNotifications()
+    }
+
+    private fun maybeRequestNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (!hasPermission(Manifest.permission.POST_NOTIFICATIONS)) {
+            requestNotifications.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
     }
 
     @SuppressLint("MissingPermission")
