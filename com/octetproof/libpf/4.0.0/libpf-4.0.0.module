@@ -1,0 +1,97 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "group": "com.octetproof",
+    "module": "libpf",
+    "version": "4.0.0",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "releaseVariantReleaseApiPublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.1.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "libpf-4.0.0.aar",
+          "url": "libpf-4.0.0.aar",
+          "size": 7052284,
+          "sha512": "cf5040b1f9bc7f20bf8aadd00a8a9d57d80cfd2cdeca00bbfb0a3c89f274619244d2b7a4022cef6b5d2a6ff5ea344100a738e67e097a139be2b295f3bff0a7ea",
+          "sha256": "9ec301067c2e6c775c24f00b52b780c91b37055ba63c3a934feaf6d5bcf91465",
+          "sha1": "b99fe5591f079cb136c4841194144e91a2daee59",
+          "md5": "e9b0de8767d56770eb388d4ee335d3f9"
+        }
+      ]
+    },
+    {
+      "name": "releaseVariantReleaseRuntimePublication",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime"
+      },
+      "dependencies": [
+        {
+          "group": "androidx.core",
+          "module": "core-ktx",
+          "version": {
+            "requires": "1.9.0"
+          }
+        },
+        {
+          "group": "androidx.appcompat",
+          "module": "appcompat",
+          "version": {
+            "requires": "1.6.1"
+          }
+        },
+        {
+          "group": "com.google.android.material",
+          "module": "material",
+          "version": {
+            "requires": "1.8.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.1.21"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "libpf-4.0.0.aar",
+          "url": "libpf-4.0.0.aar",
+          "size": 7052284,
+          "sha512": "cf5040b1f9bc7f20bf8aadd00a8a9d57d80cfd2cdeca00bbfb0a3c89f274619244d2b7a4022cef6b5d2a6ff5ea344100a738e67e097a139be2b295f3bff0a7ea",
+          "sha256": "9ec301067c2e6c775c24f00b52b780c91b37055ba63c3a934feaf6d5bcf91465",
+          "sha1": "b99fe5591f079cb136c4841194144e91a2daee59",
+          "md5": "e9b0de8767d56770eb388d4ee335d3f9"
+        }
+      ]
+    }
+  ]
+}
